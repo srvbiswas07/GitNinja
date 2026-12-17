@@ -13,7 +13,7 @@ namespace GitNinja.Commands
             _analyzer = analyzer;
         }
 
-        public void Execute()
+        public bool Execute()
         {
             OutputService.BlankLine();
 
@@ -77,6 +77,7 @@ namespace GitNinja.Commands
             }
 
             OutputService.BlankLine();
+            return true;
         }
     }
 }

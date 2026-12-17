@@ -20,17 +20,17 @@ namespace GitNinja.Commands
             _preview = preview;
         }
 
-        public void Execute()
+        public bool Execute()
         {
             OutputService.BlankLine();
             var context = _analyzer.Analyze();
 
             // Already on a child branch
-            if (!SafetyService.ProtectedBranches.Contains(context.CurrentBranch.ToLower()))
+            if (!SafetyService.ProtectedBranches.Contains(context.CurrentBranch.ToLowerInvariant()))
             {
                 OutputService.Success($"Already on branch '{context.CurrentBranch}' — ready to code!");
                 OutputService.BlankLine();
-                return;
+                return true;
             }
 
             OutputService.Info($"You are on '{context.CurrentBranch}' — a new branch will be created.");
@@ -41,20 +41,20 @@ namespace GitNinja.Commands
 
             var branchName = AnsiConsole.Prompt(
                 new TextPrompt<string>("[cyan]  Branch name:[/]")
-            ).Trim().Replace(" ", "-").ToLower();
+            ).Trim().Replace(" ", "-").ToLowerInvariant();
 
             // Handle cancel
             if (branchName == "cancel")
             {
                 OutputService.Info("Cancelled. Returning to menu...");
                 OutputService.BlankLine();
-                return;
+                return true;
             }
 
             if (string.IsNullOrEmpty(branchName))
             {
                 OutputService.Error("Branch name cannot be empty.");
-                return;
+                return false;
             }
 
             if (_preview)
@@ -63,32 +63,38 @@ namespace GitNinja.Commands
                 AnsiConsole.MarkupLine($"[grey]    git pull origin {Markup.Escape(context.CurrentBranch)}[/]");
                 AnsiConsole.MarkupLine($"[grey]    git checkout -b {Markup.Escape(branchName)}[/]");
                 OutputService.BlankLine();
-                return;
+                return true;
             }
+
+            var success = true;
 
             AnsiConsole.Status()
                 .Spinner(Spinner.Known.Dots)
                 .SpinnerStyle(Style.Parse("blue"))
                 .Start($"Pulling latest from origin/{context.CurrentBranch}...", ctx =>
                 {
-                    var pull = _runner.Run($"pull origin {context.CurrentBranch}");
+                    var pull = _runner.RunArgs("pull", "origin", context.CurrentBranch);
                     if (!pull.Success)
                     {
                         OutputService.Error($"Pull failed: {pull.Error}");
+                        success = false;
                         return;
                     }
 
                     ctx.Status($"Creating branch '{branchName}'...");
-                    var checkout = _runner.Run($"checkout -b {branchName}");
+                    var checkout = _runner.RunArgs("checkout", "-b", branchName);
                     if (!checkout.Success)
                     {
                         OutputService.Error($"Could not create branch: {checkout.Error}");
-                        return;
+                        success = false;
                     }
                 });
 
-            OutputService.Success($"Switched to new branch '{branchName}' — start coding!");
+            if (success)
+                OutputService.Success($"Switched to new branch '{branchName}' — start coding!");
+
             OutputService.BlankLine();
+            return success;
         }
     }
 }

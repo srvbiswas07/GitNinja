@@ -17,7 +17,7 @@ namespace GitNinja.Commands
             _preview = preview;
         }
 
-        public void Execute()
+        public bool Execute()
         {
             OutputService.BlankLine();
 
@@ -25,7 +25,7 @@ namespace GitNinja.Commands
             if (!lastCommit.Success)
             {
                 OutputService.Error("No commits found to undo.");
-                return;
+                return false;
             }
 
             OutputService.Warning($"Last commit: {lastCommit.Output}");
@@ -36,7 +36,7 @@ namespace GitNinja.Commands
                 OutputService.Info("Preview — these commands will run:");
                 AnsiConsole.MarkupLine("[grey]    git reset --soft HEAD~1[/]");
                 OutputService.BlankLine();
-                return;
+                return true;
             }
 
             var confirmed = OutputService.Confirm(
@@ -45,18 +45,19 @@ namespace GitNinja.Commands
             if (!confirmed)
             {
                 OutputService.Info("Cancelled — nothing changed.");
-                return;
+                return true;
             }
 
             var reset = _runner.Run("reset --soft HEAD~1");
             if (!reset.Success)
             {
                 OutputService.Error($"Undo failed: {reset.Error}");
-                return;
+                return false;
             }
 
             OutputService.Success("Last commit undone — changes are still here, ready to re-commit.");
             OutputService.BlankLine();
+            return true;
         }
     }
 }

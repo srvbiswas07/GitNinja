@@ -16,15 +16,17 @@ namespace GitNinja.Commands
             _preview = preview;
         }
 
-        public void Execute()
+        public bool Execute()
         {
-            var context = _analyzer.Analyze();
-            var branches = GetLocalBranches();
+            var current = _analyzer.Analyze().CurrentBranch;
+            var branches = GetLocalBranches()
+                .Where(b => !b.Equals(current, StringComparison.OrdinalIgnoreCase))
+                .ToList();
 
             if (branches.Count == 0)
             {
                 AnsiConsole.MarkupLine("[red]✖  No other branches found.[/]");
-                return;
+                return false;
             }
 
             // Add cancel option
@@ -40,24 +42,24 @@ namespace GitNinja.Commands
             if (selectedBranch == "✖  Cancel (go back)")
             {
                 AnsiConsole.MarkupLine("[grey]  Cancelled.[/]");
-                return;
+                return true;
             }
 
             if (_preview)
             {
-                AnsiConsole.MarkupLine("[grey]Preview: would checkout " + selectedBranch + "[/]");
-                return;
+                AnsiConsole.MarkupLine("[grey]Preview: would checkout " + Markup.Escape(selectedBranch) + "[/]");
+                return true;
             }
 
-            var result = _runner.Run($"checkout {selectedBranch}");
+            var result = _runner.RunArgs("checkout", selectedBranch);
             if (result.Success)
             {
-                AnsiConsole.MarkupLine($"[green]✔  Switched to branch '{selectedBranch}'[/]");
+                AnsiConsole.MarkupLine($"[green]✔  Switched to branch '{Markup.Escape(selectedBranch)}'[/]");
+                return true;
             }
-            else
-            {
-                AnsiConsole.MarkupLine($"[red]✖  Failed: {result.Error}[/]");
-            }
+
+            AnsiConsole.MarkupLine($"[red]✖  Failed: {Markup.Escape(result.Error)}[/]");
+            return false;
         }
 
         private List<string> GetLocalBranches()
