@@ -212,31 +212,44 @@ GitNinja will automatically:
 ### The Interactive Menu
 
 ```
-        _____ _ _   _   _ _
-       / ____(_) | | \ | (_)
-      | |  __ _| |_|  \| |_ _ __  _  __ _
-      | | |_ | | __| . ` | | '_ \| |/ _` |
-      | |__| | | |_| |\  | | | | | | (_| |
-       \_____|_|\__|_| \_|_|_| |_| |\__,_|
+        Smart Git Workflow CLI - v1.0.0
 
-        Smart Git Workflow CLI - v1.0
-
-  Branch:       feature/user-auth
-  Changes:      2 file(s) not committed
-  --------------------------------------------
+  GitNinja > my-app
+  Branch:     feature/user-auth
+  Changes:    2 file(s) not committed
+  Remote:     1 ahead · 0 behind origin
+  Last:       a3f2c1 Update login flow · 2 hours ago
 
   What do you want to do?
-  > start    >>  Create new branch from latest main
-    save     >>  Stage, commit and push my changes
-    sync     >>  Pull latest main into my branch
-    status   >>  Show branch and file status
-    cleanup  >>  Delete merged branches
-    undo     >>  Undo last commit safely
-    help     >>  Show all commands
-    exit     >>  Quit
+   > ★ S save       Stage, commit and push my changes · 2 file(s) waiting to be saved
+     N start        Create a new branch from latest main
+     C checkout     Switch to an existing branch
+     Y sync         Pull latest main into my branch
+     I status       Show branch and file status
+     X cleanup      Delete merged branches
+     U undo         Undo last commit safely
+     P update       Check for GitNinja updates
+     H help         Show all commands
+     Q exit         Quit
+
+  ↑/↓ move · Enter select · 1-9 jump · Esc back
 ```
 
-Use **arrow keys** to move. Press **Enter** to select. No typing needed.
+**Three ways to pick — whichever takes fewer keystrokes:**
+
+- **Enter** — the starred action at the top is chosen for you based on repo state:
+  - uncommitted files → **save**
+  - on `main`/`master` → **start**
+  - behind origin → **sync**
+  - detached HEAD → **checkout**
+- **Arrow keys + Enter** — move and select.
+- **Single key** — press `S` to save, `C` to checkout, `Y` to sync, `1`-`9` to jump, `H` for help, `Q` to quit, `Esc` to go back.
+
+**The header always tells you where you are:** repo name, branch, uncommitted files, ahead/behind counts, and the last commit with its age. After a successful action GitNinja returns to the menu automatically — no extra keypress.
+
+**Recent projects:** GitNinja remembers your last 5 projects, so when launched from the Start Menu you can reopen one with a single selection.
+
+> When there is nothing to do (clean tree, up to date), no action is starred — pick from the list as usual.
 
 ---
 
@@ -249,9 +262,12 @@ gitninja save
 gitninja sync
 gitninja status
 gitninja start
+gitninja checkout
 gitninja cleanup
 gitninja undo
+gitninja update
 gitninja help
+gitninja --version
 ```
 
 ---
@@ -261,12 +277,15 @@ gitninja help
 | Command | What it does |
 |---|---|
 | `gitninja start` | Create a new branch from latest main |
+| `gitninja checkout` | Switch to an existing branch |
 | `gitninja save` | Stage, commit and push your changes |
 | `gitninja sync` | Pull latest main and merge into your branch |
 | `gitninja status` | Show branch state and changed files |
 | `gitninja cleanup` | Delete all merged branches |
 | `gitninja undo` | Safely undo the last commit |
-| `gitninja help` | Show all commands |
+| `gitninja update` | Check for and install updates |
+| `gitninja help` | Show all commands (`--help` / `-h` works anywhere) |
+| `gitninja --version` | Print the installed version (`-v` also works) |
 
 ---
 
@@ -431,11 +450,13 @@ GitNinja/
 │
 ├── Commands/
 │   ├── StartCommand.cs           gitninja start
+│   ├── CheckoutCommand.cs        gitninja checkout
 │   ├── SaveCommand.cs            gitninja save
 │   ├── SyncCommand.cs            gitninja sync
 │   ├── StatusCommand.cs          gitninja status
 │   ├── CleanupCommand.cs         gitninja cleanup
-│   └── UndoCommand.cs            gitninja undo
+│   ├── UndoCommand.cs            gitninja undo
+│   └── UpdateCommand.cs          gitninja update
 │
 ├── Core/
 │   ├── GitRunner.cs              Git CLI wrapper
@@ -444,6 +465,9 @@ GitNinja/
 └── Services/
     ├── SafetyService.cs          Branch protection + confirmations
     ├── SuggestionService.cs      Auto commit message generator
+    ├── HotkeyMenu.cs             Arrow-key menu with letter/number shortcuts
+    ├── SettingsService.cs        Recent projects + update-check cache
+    ├── UpdateService.cs          GitHub release check + installer download
     └── OutputService.cs          Colored terminal output via Spectre.Console
 ```
 
@@ -466,7 +490,9 @@ GitNinja/
 - [x] Core commands: start, save, sync, status, cleanup, undo
 - [x] Safety layer with protected branch detection
 - [x] Auto commit message suggestion
-- [x] Interactive arrow-key menu
+- [x] Interactive arrow-key menu with letter/number hotkeys
+- [x] Smart next-action recommendation (starred command based on repo state)
+- [x] Recent projects + daily cached update check
 - [x] Preview mode (--preview)
 - [x] Self-contained exe with no .NET dependency
 - [x] Git not installed detection with guided setup

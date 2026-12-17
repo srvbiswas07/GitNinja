@@ -8,6 +8,11 @@
         public bool HasUncommittedChanges { get; init; }
         public int? CommitsAhead { get; init; }
         public int? CommitsBehind { get; init; }
+        public string RepoRoot { get; init; } = string.Empty;
+        public string RepoName { get; init; } = string.Empty;
+        public string? LastCommitHash { get; init; }
+        public string? LastCommitSubject { get; init; }
+        public string? LastCommitAge { get; init; }
         public bool HasUpstream => CommitsAhead.HasValue && CommitsBehind.HasValue;
         public bool IsAheadOfOrigin => CommitsAhead is > 0;
         public bool IsBehindOrigin => CommitsBehind is > 0;
@@ -38,6 +43,8 @@
             var (branch, isDetached) = GetCurrentBranch();
             var changedFiles = GetChangedFiles();
             var (ahead, behind) = GetAheadBehind();
+            var (repoRoot, repoName) = GetRepoInfo();
+            var (lastHash, lastSubject, lastAge) = GetLastCommit();
 
             return new RepositoryContext
             {
@@ -46,7 +53,12 @@
                 ChangedFiles = changedFiles,
                 HasUncommittedChanges = changedFiles.Count > 0,
                 CommitsAhead = ahead,
-                CommitsBehind = behind
+                CommitsBehind = behind,
+                RepoRoot = repoRoot,
+                RepoName = repoName,
+                LastCommitHash = lastHash,
+                LastCommitSubject = lastSubject,
+                LastCommitAge = lastAge
             };
         }
 
@@ -83,6 +95,29 @@
                 .Cast<ChangedFile>()
                 .ToList()
                 .AsReadOnly();
+        }
+
+        private (string Root, string Name) GetRepoInfo()
+        {
+            var result = _runner.Run("rev-parse --show-toplevel");
+            if (!result.Success || string.IsNullOrWhiteSpace(result.Output))
+                return (string.Empty, string.Empty);
+
+            var root = result.Output.Trim();
+            var name = Path.GetFileName(root.TrimEnd('/', '\\'));
+            return (root, string.IsNullOrEmpty(name) ? root : name);
+        }
+
+        private (string? Hash, string? Subject, string? Age) GetLastCommit()
+        {
+            var result = _runner.Run("log -1 --pretty=format:%h%x1f%s%x1f%cr");
+            if (!result.Success || string.IsNullOrWhiteSpace(result.Output))
+                return (null, null, null);
+
+            var parts = result.Output.Split('\u001f');
+            if (parts.Length < 3) return (null, null, null);
+
+            return (parts[0].Trim(), parts[1].Trim(), parts[2].Trim());
         }
 
         public (int? Ahead, int? Behind) GetAheadBehind()

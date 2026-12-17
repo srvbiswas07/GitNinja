@@ -6,8 +6,10 @@ namespace GitNinja.Services
 {
     public class SettingsService
     {
+        private const int MaxRecentProjects = 5;
+
         private readonly string _settingsPath;
-        private GitNinjaSettings _settings = null!;  // <-- Fixed: added = null!
+        private GitNinjaSettings _settings = null!;
 
         public SettingsService()
         {
@@ -39,6 +41,8 @@ namespace GitNinja.Services
             {
                 _settings = new GitNinjaSettings();
             }
+
+            _settings.RecentProjects ??= new List<string>();
         }
 
         public void SaveSettings()
@@ -62,10 +66,54 @@ namespace GitNinja.Services
         }
 
         public bool HasLastProject => !string.IsNullOrEmpty(LastProjectPath) && Directory.Exists(LastProjectPath);
+
+        public DateTime? LastUpdateCheckUtc
+        {
+            get => _settings.LastUpdateCheckUtc;
+            set
+            {
+                _settings.LastUpdateCheckUtc = value;
+                SaveSettings();
+            }
+        }
+
+        public bool ShouldCheckForUpdates(TimeSpan interval)
+        {
+            if (_settings.LastUpdateCheckUtc is not { } last) return true;
+            return DateTime.UtcNow - last >= interval;
+        }
+
+        public IReadOnlyList<string> GetRecentProjects()
+        {
+            return (_settings.RecentProjects ?? new List<string>())
+                .Where(Directory.Exists)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(MaxRecentProjects)
+                .ToList();
+        }
+
+        public void AddRecentProject(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+
+            var normalized = Path.GetFullPath(path);
+            var list = _settings.RecentProjects ??= new List<string>();
+
+            list.RemoveAll(p => string.Equals(p, normalized, StringComparison.OrdinalIgnoreCase));
+            list.Insert(0, normalized);
+
+            if (list.Count > MaxRecentProjects)
+                list.RemoveRange(MaxRecentProjects, list.Count - MaxRecentProjects);
+
+            _settings.LastProjectPath = normalized;
+            SaveSettings();
+        }
     }
 
     public class GitNinjaSettings
     {
         public string? LastProjectPath { get; set; }
+        public List<string> RecentProjects { get; set; } = new();
+        public DateTime? LastUpdateCheckUtc { get; set; }
     }
 }

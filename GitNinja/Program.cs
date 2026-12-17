@@ -11,38 +11,79 @@ namespace GitNinja
     {
         static void Main(string[] args)
         {
-            Console.OutputEncoding = System.Text.Encoding.UTF8;
-            ShowBanner();
-
-            // Silent update check — runs in background
-            UpdateCheckResult? pendingUpdate = null;
-            var version = System.Reflection.Assembly
-                .GetExecutingAssembly()
-                .GetName().Version?.ToString(3) ?? "1.0.0";
-
-            var updateService = new UpdateService(version, "srvbiswas07", "gitninja");
-            var updateTask = Task.Run(() => updateService.CheckSilentAsync());
-
-            // Show update notice if found (wait max 3 seconds)
             try
             {
-                if (updateTask.Wait(TimeSpan.FromSeconds(3)))
+                Run(args);
+            }
+            catch (InvalidOperationException ex) when (
+                ex.Message.Contains("non-interactive", StringComparison.OrdinalIgnoreCase))
+            {
+                AnsiConsole.MarkupLine("[red]✖  GitNinja needs an interactive terminal to ask questions.[/]");
+                AnsiConsole.MarkupLine("[grey]  Run it directly in Command Prompt, PowerShell or a terminal.[/]");
+                Environment.ExitCode = 1;
+            }
+            catch (Exception ex)
+            {
+                AnsiConsole.MarkupLine($"[red]✖  Unexpected error: {Markup.Escape(ex.Message)}[/]");
+                Environment.ExitCode = 1;
+            }
+        }
+
+        static void Run(string[] args)
+        {
+            Console.OutputEncoding = System.Text.Encoding.UTF8;
+
+            var loweredArgs = args.Select(a => a.ToLowerInvariant()).ToArray();
+
+            // ── Early flags that work anywhere ─────────────────────────────────
+            if (loweredArgs.Contains("--version") || loweredArgs.Contains("-v"))
+            {
+                Console.WriteLine($"GitNinja v{GetVersion()}");
+                return;
+            }
+
+            if (loweredArgs.Contains("--help") || loweredArgs.Contains("-h") ||
+                (loweredArgs.Length > 0 && loweredArgs[0] == "help"))
+            {
+                ShowBanner();
+                ShowHelp();
+                return;
+            }
+
+            ShowBanner();
+
+            var settings = new SettingsService();
+
+            // ── Silent update check (at most once per day) ─────────────────────
+            UpdateCheckResult? pendingUpdate = null;
+            if (settings.ShouldCheckForUpdates(TimeSpan.FromHours(24)))
+            {
+                settings.LastUpdateCheckUtc = DateTime.UtcNow;
+
+                var updateService = new UpdateService(GetVersion(), "srvbiswas07", "gitninja");
+                var updateTask = Task.Run(() => updateService.CheckSilentAsync());
+
+                // Show update notice if found (wait max 2 seconds)
+                try
                 {
-                    pendingUpdate = updateTask.Result;
-                    if (pendingUpdate?.UpdateAvailable == true)
+                    if (updateTask.Wait(TimeSpan.FromSeconds(2)))
                     {
-                        AnsiConsole.Write(new Rule("[yellow]Update Available[/]").RuleStyle("yellow"));
-                        AnsiConsole.MarkupLine(
-                            $"  [yellow]GitNinja v{pendingUpdate.LatestVersion} is available![/] " +
-                            $"[grey](you have v{pendingUpdate.CurrentVersion})[/]");
-                        AnsiConsole.MarkupLine(
-                            "  [grey]Select 'Check for Updates' from the menu to install.[/]");
-                        AnsiConsole.Write(new Rule().RuleStyle("grey"));
-                        AnsiConsole.WriteLine();
+                        pendingUpdate = updateTask.Result;
+                        if (pendingUpdate?.UpdateAvailable == true)
+                        {
+                            AnsiConsole.Write(new Rule("[yellow]Update Available[/]").RuleStyle("yellow"));
+                            AnsiConsole.MarkupLine(
+                                $"  [yellow]GitNinja v{pendingUpdate.LatestVersion} is available![/] " +
+                                $"[grey](you have v{pendingUpdate.CurrentVersion})[/]");
+                            AnsiConsole.MarkupLine(
+                                "  [grey]Select 'update' from the menu to install.[/]");
+                            AnsiConsole.Write(new Rule().RuleStyle("grey"));
+                            AnsiConsole.WriteLine();
+                        }
                     }
                 }
+                catch { /* Silent fail */ }
             }
-            catch { /* Silent fail */ }
 
             // Step 1: Git installed?
             if (!IsGitInstalled())
@@ -52,17 +93,16 @@ namespace GitNinja
             }
 
             // Step 2: Resolve working directory
-            var workingDir = ResolveWorkingDirectory(pendingUpdate);
+            var workingDir = ResolveWorkingDirectory(pendingUpdate, settings);
             if (workingDir == null)
             {
                 AnsiConsole.MarkupLine("  [grey]Bye! 👋[/]");
                 return;
             }
 
-            // Save last used project
-            var settings = new SettingsService();
+            // Remember this project
             if (IsGitRepository(workingDir))
-                settings.LastProjectPath = workingDir;
+                settings.AddRecentProject(workingDir);
 
             // Step 3: Boot services
             var runner = new GitRunner(workingDir);
@@ -80,8 +120,8 @@ namespace GitNinja
             // Step 5: Route or show menu
             if (args.Length > 0)
             {
-                var command = args[0].ToLower();
-                var preview = args.Contains("--preview");
+                var command = args[0].ToLowerInvariant();
+                var preview = loweredArgs.Contains("--preview");
                 RunCommand(command, preview, runner, analyzer, safety, suggest);
             }
             else
@@ -89,6 +129,12 @@ namespace GitNinja
                 RunMenu(runner, analyzer, safety, suggest);
             }
         }
+
+        // ── Version helper ────────────────────────────────────────────────────
+        static string GetVersion() =>
+            System.Reflection.Assembly
+                .GetExecutingAssembly()
+                .GetName().Version?.ToString(3) ?? "1.0.0";
 
         // ── Git installed check ───────────────────────────────────────────────
         static bool IsGitInstalled()
@@ -190,10 +236,9 @@ namespace GitNinja
         }
 
         // ── Working directory resolver ────────────────────────────────────────
-        static string? ResolveWorkingDirectory(UpdateCheckResult? pendingUpdate)
+        static string? ResolveWorkingDirectory(UpdateCheckResult? pendingUpdate, SettingsService settings)
         {
             var current = Directory.GetCurrentDirectory();
-            var settings = new SettingsService();
 
             bool isInstalledLocation =
                 current.Contains("Program Files") ||
@@ -211,105 +256,29 @@ namespace GitNinja
                 : "  [yellow]  Running from build output directory.[/]");
             AnsiConsole.WriteLine();
 
-            // ── Has a saved last project ──────────────────────────────────────
-            if (settings.HasLastProject)
-            {
-                var lastPath = settings.LastProjectPath!;
-                AnsiConsole.MarkupLine(
-                    $"  [green]  Last used project:[/] [white]{Markup.Escape(lastPath)}[/]");
-                AnsiConsole.WriteLine();
-
-                while (true)
-                {
-                    var choices = BuildMenuChoices(pendingUpdate, new[]
-                    {
-                        $"Open last project ({Path.GetFileName(lastPath)})",
-                        "Browse to a different project folder",
-                        "Type a folder path manually",
-                        "Check for Updates",
-                        "Exit"
-                    });
-
-                    var pick = AnsiConsole.Prompt(
-                        new SelectionPrompt<string>()
-                            .Title("[cyan]  What would you like to do?[/]")
-                            .AddChoices(choices)
-                    );
-
-                    AnsiConsole.WriteLine();
-
-                    // Update option selected
-                    if (pick.StartsWith("Install update"))
-                    {
-                        RunUpdateAndRestart(pendingUpdate!);
-                        return null;
-                    }
-
-                    switch (pick)
-                    {
-                        case string s when s.StartsWith("Open last project"):
-                            if (IsGitRepository(lastPath))
-                            {
-                                Directory.SetCurrentDirectory(lastPath);
-                                AnsiConsole.MarkupLine(
-                                    $"  [green]✔  Opened: {Markup.Escape(lastPath)}[/]");
-                                AnsiConsole.WriteLine();
-                                return lastPath;
-                            }
-                            AnsiConsole.MarkupLine(
-                                "  [red]✖  Last project is no longer a valid Git repository.[/]");
-                            AnsiConsole.WriteLine();
-                            break;
-
-                        case "Browse to a different project folder":
-                            var browsed = BrowseDirectoriesWithDrives();
-                            if (browsed != null && IsGitRepository(browsed))
-                            {
-                                Directory.SetCurrentDirectory(browsed);
-                                settings.LastProjectPath = browsed;
-                                return browsed;
-                            }
-                            break;
-
-                        case "Type a folder path manually":
-                            var typed = AskForPathWithRetry();
-                            if (typed != null)
-                            {
-                                settings.LastProjectPath = typed;
-                                return typed;
-                            }
-                            break;
-
-                        case "Check for Updates":
-                            new UpdateCommand(preview: false).Execute();
-                            pendingUpdate = RefreshUpdateStatus();
-                            AnsiConsole.WriteLine();
-                            AnsiConsole.MarkupLine("[grey]  Press any key to continue...[/]");
-                            Console.ReadKey(true);
-                            AnsiConsole.Clear();
-                            ShowBanner();
-                            break;
-
-                        case "Exit":
-                            return null;
-                    }
-                }
-            }
-
-            // ── No saved project — browse menu ────────────────────────────────
             while (true)
             {
-                var choices = BuildMenuChoices(pendingUpdate, new[]
+                var recents = settings.GetRecentProjects();
+
+                var choices = new List<string>();
+                if (pendingUpdate?.UpdateAvailable == true &&
+                    !string.IsNullOrWhiteSpace(pendingUpdate.InstallerDownloadUrl))
                 {
-                    "Browse to my project folder",
-                    "Type a folder path manually",
-                    "Check for Updates",
-                    "Exit"
-                });
+                    choices.Add($"Install update v{pendingUpdate.LatestVersion}");
+                }
+
+                foreach (var path in recents)
+                    choices.Add($"Open  {Path.GetFileName(path)}  —  {path}");
+
+                choices.Add("Browse to a project folder");
+                choices.Add("Type a folder path manually");
+                choices.Add("Check for Updates");
+                choices.Add("Exit");
 
                 var pick = AnsiConsole.Prompt(
                     new SelectionPrompt<string>()
-                        .Title("[cyan]  How would you like to proceed?[/]")
+                        .Title("[cyan]  What would you like to do?[/]")
+                        .PageSize(12)
                         .AddChoices(choices)
                 );
 
@@ -321,27 +290,51 @@ namespace GitNinja
                     return null;
                 }
 
+                if (pick.StartsWith("Open  "))
+                {
+                    var path = recents.FirstOrDefault(p =>
+                        pick.EndsWith(p, StringComparison.OrdinalIgnoreCase));
+
+                    if (path != null && IsGitRepository(path))
+                    {
+                        Directory.SetCurrentDirectory(path);
+                        settings.AddRecentProject(path);
+                        AnsiConsole.MarkupLine(
+                            $"  [green]✔  Opened: {Markup.Escape(path)}[/]");
+                        AnsiConsole.WriteLine();
+                        return path;
+                    }
+
+                    AnsiConsole.MarkupLine(
+                        "  [red]✖  That folder is no longer a valid Git repository.[/]");
+                    AnsiConsole.WriteLine();
+                    continue;
+                }
+
                 switch (pick)
                 {
-                    case "Browse to my project folder":
+                    case "Browse to a project folder":
                         var browsed = BrowseDirectoriesWithDrives();
                         if (browsed == null) break;
+
                         if (IsGitRepository(browsed))
                         {
                             Directory.SetCurrentDirectory(browsed);
-                            settings.LastProjectPath = browsed;
+                            settings.AddRecentProject(browsed);
                             return browsed;
                         }
+
                         AnsiConsole.MarkupLine(
                             $"  [yellow]⚠  '{Markup.Escape(browsed)}' is not a Git repository.[/]");
                         AnsiConsole.MarkupLine(
                             "  [grey]  Browse deeper to find your project folder.[/]");
                         AnsiConsole.WriteLine();
+
                         var deeper = BrowseDirectories(browsed);
                         if (deeper != null && IsGitRepository(deeper))
                         {
                             Directory.SetCurrentDirectory(deeper);
-                            settings.LastProjectPath = deeper;
+                            settings.AddRecentProject(deeper);
                             return deeper;
                         }
                         break;
@@ -350,7 +343,7 @@ namespace GitNinja
                         var typed = AskForPathWithRetry();
                         if (typed != null)
                         {
-                            settings.LastProjectPath = typed;
+                            settings.AddRecentProject(typed);
                             return typed;
                         }
                         break;
@@ -371,31 +364,12 @@ namespace GitNinja
             }
         }
 
-        // ── Build menu choices with update at top if available ────────────────
-        static List<string> BuildMenuChoices(
-            UpdateCheckResult? pendingUpdate, IEnumerable<string> baseChoices)
-        {
-            var choices = new List<string>();
-
-            if (pendingUpdate?.UpdateAvailable == true &&
-                !string.IsNullOrWhiteSpace(pendingUpdate.InstallerDownloadUrl))
-            {
-                choices.Add($"Install update v{pendingUpdate.LatestVersion}");
-            }
-
-            choices.AddRange(baseChoices);
-            return choices;
-        }
-
         // ── Refresh update status after manual check ──────────────────────────
         static UpdateCheckResult? RefreshUpdateStatus()
         {
             try
             {
-                var ver = System.Reflection.Assembly
-                    .GetExecutingAssembly()
-                    .GetName().Version?.ToString(3) ?? "1.0.0";
-                var svc = new UpdateService(ver, "srvbiswas07", "gitninja");
+                var svc = new UpdateService(GetVersion(), "srvbiswas07", "gitninja");
                 return svc.CheckSilentAsync().GetAwaiter().GetResult();
             }
             catch { return null; }
@@ -465,7 +439,8 @@ namespace GitNinja
 
         // ── Helper: check if path is git repo ────────────────────────────────
         static bool IsGitRepository(string path) =>
-            Directory.Exists(Path.Combine(path, ".git"));
+            Directory.Exists(Path.Combine(path, ".git")) ||
+            File.Exists(Path.Combine(path, ".git"));
 
         // ── Helper: ask for path with retry ──────────────────────────────────
         static string? AskForPathWithRetry()
@@ -482,7 +457,7 @@ namespace GitNinja
                     .Ask<string>("  [cyan]Enter full path to your project:[/]")
                     .Trim();
 
-                if (path.ToLower() == "back") return null;
+                if (path.ToLowerInvariant() == "back") return null;
 
                 path = AutoCorrectPath(path);
 
@@ -720,120 +695,220 @@ namespace GitNinja
         static void RunMenu(GitRunner runner, ContextAnalyzer analyzer,
             SafetyService safety, SuggestionService suggestion)
         {
+            string? lastCommand = null;
+            var firstRender = true;
+
             while (true)
             {
+                if (!firstRender)
+                    AnsiConsole.Clear();
+                firstRender = false;
+
                 var context = analyzer.Analyze();
+                RenderContextHeader(context);
 
-                AnsiConsole.Write(new Rule("[cyan]Current Status[/]").RuleStyle("grey"));
-                AnsiConsole.WriteLine();
-                AnsiConsole.MarkupLine(
-                    $"  [cyan]{"Branch:",-12}[/] [white]{Markup.Escape(context.CurrentBranch)}[/]");
+                var options = BuildMainMenu(context);
+                var initialCommand = options[0].IsRecommended ? null : lastCommand;
 
-                if (context.HasUncommittedChanges)
-                    AnsiConsole.MarkupLine(
-                        $"  [yellow]{"Changes:",-12}[/] {context.ChangedFiles.Count} file(s) not committed");
-                else
-                    AnsiConsole.MarkupLine(
-                        $"  [green]{"Status:",-12}[/] Working tree clean");
+                var pick = HotkeyMenu.Show(
+                    "What do you want to do?",
+                    options,
+                    pageSize: 12,
+                    initialCommand: initialCommand);
 
-                if (context.IsBehindOrigin)
-                    AnsiConsole.MarkupLine(
-                        $"  [yellow]{"Sync:",-12}[/] Behind main by {context.CommitsBehind} commit(s)");
-
-                AnsiConsole.WriteLine();
-
-                var choice = AnsiConsole.Prompt(
-                    new SelectionPrompt<string>()
-                        .Title("[cyan]  What do you want to do?[/]")
-                        .PageSize(12)
-                        .HighlightStyle(new Style(foreground: Color.Blue))
-                        .AddChoices(new[]
-                        {
-                            "start    >>  Create new branch from latest main",
-                            "checkout >>  Switch to existing branch",
-                            "save     >>  Stage, commit and push my changes",
-                            "sync     >>  Pull latest main into my branch",
-                            "status   >>  Show branch and file status",
-                            "cleanup  >>  Delete merged branches",
-                            "undo     >>  Undo last commit safely",
-                            "help     >>  Show all commands",
-                            "exit     >>  Quit"
-                        })
-                );
-
-                AnsiConsole.WriteLine();
-
-                var command = choice.Split(">>")[0].Trim();
-
-                if (command == "exit")
+                if (pick == null || pick.Command == "exit")
                 {
                     AnsiConsole.MarkupLine("  [grey]Bye! 👋[/]");
                     break;
                 }
 
-                RunCommand(command, false, runner, analyzer, safety, suggestion);
-
                 AnsiConsole.WriteLine();
-                AnsiConsole.MarkupLine("[grey]  Press any key to return to menu...[/]");
-                Console.ReadKey(intercept: true);
-                AnsiConsole.Clear();
-                ShowBanner();
+
+                lastCommand = pick.Command;
+                var success = RunCommand(pick.Command, false, runner, analyzer, safety, suggestion);
+
+                var quickCommands = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    "start", "checkout", "save", "sync", "cleanup", "undo"
+                };
+
+                if (success && quickCommands.Contains(pick.Command))
+                {
+                    AnsiConsole.MarkupLine("[grey]  Returning to menu...[/]");
+                    Thread.Sleep(1200);
+                }
+                else
+                {
+                    AnsiConsole.WriteLine();
+                    AnsiConsole.MarkupLine("[grey]  Press any key to return to menu...[/]");
+                    Console.ReadKey(intercept: true);
+                }
             }
         }
 
+        // ── Main menu definition with smart recommendation ────────────────────
+        static List<MenuOption> BuildMainMenu(RepositoryContext context)
+        {
+            var options = new List<MenuOption>
+            {
+                new() { Command = "start",    Label = "start",    Description = "Create a new branch from latest main", Hotkey = "n" },
+                new() { Command = "checkout", Label = "checkout", Description = "Switch to an existing branch",         Hotkey = "c" },
+                new() { Command = "save",     Label = "save",     Description = "Stage, commit and push my changes",    Hotkey = "s" },
+                new() { Command = "sync",     Label = "sync",     Description = "Pull latest main into my branch",      Hotkey = "y" },
+                new() { Command = "status",   Label = "status",   Description = "Show branch and file status",          Hotkey = "i" },
+                new() { Command = "cleanup",  Label = "cleanup",  Description = "Delete merged branches",               Hotkey = "x" },
+                new() { Command = "undo",     Label = "undo",     Description = "Undo last commit safely",              Hotkey = "u" },
+                new() { Command = "update",   Label = "update",   Description = "Check for GitNinja updates",           Hotkey = "p" },
+                new() { Command = "help",     Label = "help",     Description = "Show all commands",                    Hotkey = "h" },
+                new() { Command = "exit",     Label = "exit",     Description = "Quit",                                 Hotkey = "q" },
+            };
+
+            // Decide the single most useful next action
+            string? recommended = null;
+            string? reason = null;
+
+            if (context.IsDetachedHead)
+            {
+                recommended = "checkout";
+                reason = "HEAD is detached — pick a branch";
+            }
+            else if (SafetyService.ProtectedBranches.Contains(context.CurrentBranch.ToLowerInvariant()))
+            {
+                recommended = "start";
+                reason = "You're on a protected branch";
+            }
+            else if (context.HasUncommittedChanges)
+            {
+                recommended = "save";
+                reason = $"{context.ChangedFiles.Count} file(s) waiting to be saved";
+            }
+            else if (context.IsBehindOrigin)
+            {
+                recommended = "sync";
+                reason = $"Behind origin by {context.CommitsBehind} commit(s)";
+            }
+            else if (context.IsAheadOfOrigin)
+            {
+                recommended = "sync";
+                reason = $"{context.CommitsAhead} commit(s) not pushed yet";
+            }
+
+            if (recommended != null)
+            {
+                var index = options.FindIndex(o => o.Command == recommended);
+                if (index >= 0)
+                {
+                    var option = options[index];
+                    options.RemoveAt(index);
+                    options.Insert(0, new MenuOption
+                    {
+                        Command = option.Command,
+                        Label = option.Label,
+                        Description = $"{option.Description} · {reason}",
+                        Hotkey = option.Hotkey,
+                        IsRecommended = true
+                    });
+                }
+            }
+
+            return options;
+        }
+
+        // ── Status header shown above the menu ────────────────────────────────
+        static void RenderContextHeader(RepositoryContext context)
+        {
+            var repoName = string.IsNullOrEmpty(context.RepoName)
+                ? Path.GetFileName(Directory.GetCurrentDirectory())
+                : context.RepoName;
+
+            AnsiConsole.Write(new Rule(
+                $"[blue]GitNinja[/] [grey]›[/] [white]{Markup.Escape(repoName)}[/]")
+                .RuleStyle("grey"));
+            AnsiConsole.WriteLine();
+
+            var branchValue = context.IsDetachedHead
+                ? $"[red]{Markup.Escape(context.CurrentBranch)}[/]"
+                : $"[white]{Markup.Escape(context.CurrentBranch)}[/]";
+
+            AnsiConsole.MarkupLine($"  [cyan]{"Branch:",-10}[/] {branchValue}");
+
+            if (context.HasUncommittedChanges)
+                AnsiConsole.MarkupLine(
+                    $"  [cyan]{"Changes:",-10}[/] [yellow]{context.ChangedFiles.Count} file(s) not committed[/]");
+            else
+                AnsiConsole.MarkupLine(
+                    $"  [cyan]{"Status:",-10}[/] [green]Working tree clean[/]");
+
+            if (context.HasUpstream)
+            {
+                var ahead = context.CommitsAhead ?? 0;
+                var behind = context.CommitsBehind ?? 0;
+
+                if (ahead == 0 && behind == 0)
+                    AnsiConsole.MarkupLine(
+                        $"  [cyan]{"Remote:",-10}[/] [green]Up to date with origin[/]");
+                else
+                    AnsiConsole.MarkupLine(
+                        $"  [cyan]{"Remote:",-10}[/] [yellow]{ahead} ahead · {behind} behind origin[/]");
+            }
+            else
+            {
+                AnsiConsole.MarkupLine(
+                    $"  [cyan]{"Remote:",-10}[/] [grey]No upstream — branch not pushed yet[/]");
+            }
+
+            if (!string.IsNullOrEmpty(context.LastCommitHash))
+                AnsiConsole.MarkupLine(
+                    $"  [cyan]{"Last:",-10}[/] [grey]{Markup.Escape(context.LastCommitHash)} {Markup.Escape(context.LastCommitSubject ?? "")} · {Markup.Escape(context.LastCommitAge ?? "")}[/]");
+
+            AnsiConsole.WriteLine();
+        }
+
         // ── Command router ────────────────────────────────────────────────────
-        static void RunCommand(string command, bool preview,
+        static bool RunCommand(string command, bool preview,
             GitRunner runner, ContextAnalyzer analyzer,
             SafetyService safety, SuggestionService suggestion)
         {
             switch (command)
             {
                 case "start":
-                    new StartCommand(runner, analyzer, safety, preview).Execute();
-                    break;
+                    return new StartCommand(runner, analyzer, safety, preview).Execute();
                 case "checkout":
-                    new CheckoutCommand(runner, analyzer, preview).Execute();
-                    break;
+                    return new CheckoutCommand(runner, analyzer, preview).Execute();
                 case "save":
-                    new SaveCommand(runner, analyzer, safety, suggestion, preview).Execute();
-                    break;
+                    return new SaveCommand(runner, analyzer, safety, suggestion, preview).Execute();
                 case "sync":
-                    new SyncCommand(runner, analyzer, preview).Execute();
-                    break;
+                    return new SyncCommand(runner, analyzer, preview).Execute();
                 case "status":
                     new StatusCommand(analyzer).Execute();
-                    break;
+                    return true;
                 case "cleanup":
-                    new CleanupCommand(runner, analyzer, safety, preview).Execute();
-                    break;
+                    return new CleanupCommand(runner, analyzer, safety, preview).Execute();
                 case "undo":
-                    new UndoCommand(runner, safety, preview).Execute();
-                    break;
+                    return new UndoCommand(runner, safety, preview).Execute();
+                case "update":
+                    return new UpdateCommand(preview).Execute();
                 case "help":
                     ShowHelp();
-                    break;
+                    return true;
                 default:
                     AnsiConsole.MarkupLine(
                         $"  [red]✖  Unknown command '[white]{Markup.Escape(command)}[/]'[/]");
                     AnsiConsole.MarkupLine(
-                        "  [grey]  Run [white]gitninja[/] with no args to open the menu.[/]");
-                    break;
+                        "  [grey]  Run [white]gitninja --help[/] to see all commands.[/]");
+                    return false;
             }
         }
 
         // ── Banner ────────────────────────────────────────────────────────────
         static void ShowBanner()
         {
-            var version = System.Reflection.Assembly
-                .GetExecutingAssembly()
-                .GetName().Version?.ToString(3) ?? "1.0.0";
-
             AnsiConsole.WriteLine();
             AnsiConsole.Write(
                 new FigletText("GitNinja")
                     .Centered()
                     .Color(Color.Blue));
-            AnsiConsole.MarkupLine($"[grey]        Smart Git Workflow CLI — v{version}[/]");
+            AnsiConsole.MarkupLine($"[grey]        Smart Git Workflow CLI — v{GetVersion()}[/]");
             AnsiConsole.WriteLine();
         }
 
@@ -857,6 +932,7 @@ namespace GitNinja
             table.AddRow("[white]status[/]", "Show branch and file status", "[grey]gitninja status[/]");
             table.AddRow("[white]cleanup[/]", "Delete all merged branches", "[grey]gitninja cleanup[/]");
             table.AddRow("[white]undo[/]", "Safely undo the last commit", "[grey]gitninja undo[/]");
+            table.AddRow("[white]update[/]", "Check for and install updates", "[grey]gitninja update[/]");
             table.AddRow("[white]help[/]", "Show this screen", "[grey]gitninja help[/]");
 
             AnsiConsole.Write(table);
@@ -865,6 +941,8 @@ namespace GitNinja
                 "  [grey]Tip: add [white]--preview[/] to any command to see what runs without executing.[/]");
             AnsiConsole.MarkupLine(
                 "  [grey]Tip: run [white]gitninja[/] with no args for the interactive menu.[/]");
+            AnsiConsole.MarkupLine(
+                "  [grey]Tip: [white]gitninja --version[/] prints the version, [white]--help[/] shows this screen.[/]");
             AnsiConsole.WriteLine();
         }
     }

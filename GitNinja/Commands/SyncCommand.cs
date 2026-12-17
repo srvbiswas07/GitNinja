@@ -20,7 +20,7 @@ namespace GitNinja.Commands
             _preview = preview;
         }
 
-        public void Execute()
+        public bool Execute()
         {
             OutputService.BlankLine();
             var context = _analyzer.Analyze();
@@ -30,13 +30,13 @@ namespace GitNinja.Commands
             if (mainBranch == null)
             {
                 OutputService.Error("Could not detect a main branch (main/master/develop/dev).");
-                return;
+                return false;
             }
 
-            if (currentBranch.ToLower() == mainBranch.ToLower())
+            if (currentBranch.Equals(mainBranch, StringComparison.OrdinalIgnoreCase))
             {
                 OutputService.Warning($"You are already on '{mainBranch}'. Use 'gitninja save' to push.");
-                return;
+                return false;
             }
 
             if (_preview)
@@ -50,10 +50,11 @@ namespace GitNinja.Commands
                 AnsiConsole.MarkupLine("[grey]    git stash pop[/]");
                 AnsiConsole.MarkupLine($"[grey]    git push origin {Markup.Escape(currentBranch)}[/]");
                 OutputService.BlankLine();
-                return;
+                return true;
             }
 
             bool stashed = false;
+            var success = true;
 
             AnsiConsole.Status()
                 .Spinner(Spinner.Known.Dots)
@@ -65,36 +66,62 @@ namespace GitNinja.Commands
                     {
                         ctx.Status("Stashing uncommitted changes...");
                         var stash = _runner.Run("stash");
-                        if (!stash.Success) { OutputService.Error($"Stash failed: {stash.Error}"); return; }
+                        if (!stash.Success)
+                        {
+                            OutputService.Error($"Stash failed: {stash.Error}");
+                            success = false;
+                            return;
+                        }
                         stashed = true;
                         OutputService.Success("Changes stashed");
                     }
 
                     // Checkout main
                     ctx.Status($"Switching to {mainBranch}...");
-                    var checkoutMain = _runner.Run($"checkout {mainBranch}");
-                    if (!checkoutMain.Success) { OutputService.Error($"Could not switch to {mainBranch}: {checkoutMain.Error}"); return; }
+                    var checkoutMain = _runner.RunArgs("checkout", mainBranch);
+                    if (!checkoutMain.Success)
+                    {
+                        OutputService.Error($"Could not switch to {mainBranch}: {checkoutMain.Error}");
+                        success = false;
+                        return;
+                    }
 
                     // Pull latest
                     ctx.Status($"Pulling latest from origin/{mainBranch}...");
-                    var pull = _runner.Run($"pull origin {mainBranch}");
-                    if (!pull.Success) { OutputService.Error($"Pull failed: {pull.Error}"); return; }
+                    var pull = _runner.RunArgs("pull", "origin", mainBranch);
+                    if (!pull.Success)
+                    {
+                        OutputService.Error($"Pull failed: {pull.Error}");
+                        _runner.RunArgs("checkout", currentBranch);
+                        success = false;
+                        return;
+                    }
                     OutputService.Success($"Got latest {mainBranch}");
 
                     // Go back
                     ctx.Status($"Switching back to {currentBranch}...");
-                    var checkoutBack = _runner.Run($"checkout {currentBranch}");
-                    if (!checkoutBack.Success) { OutputService.Error($"Could not switch back: {checkoutBack.Error}"); return; }
+                    var checkoutBack = _runner.RunArgs("checkout", currentBranch);
+                    if (!checkoutBack.Success)
+                    {
+                        OutputService.Error($"Could not switch back: {checkoutBack.Error}");
+                        success = false;
+                        return;
+                    }
 
                     // Merge
                     ctx.Status($"Merging {mainBranch} into {currentBranch}...");
-                    var merge = _runner.Run($"merge {mainBranch}");
+                    var merge = _runner.RunArgs("merge", mainBranch);
                     if (!merge.Success)
                     {
                         OutputService.Error("Merge conflict detected! Resolve conflicts then run 'gitninja save'.");
                         var conflicts = _runner.Run("diff --name-only --diff-filter=U");
                         foreach (var line in conflicts.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
                             AnsiConsole.MarkupLine($"[red]       ✖  {Markup.Escape(line.Trim())}[/]");
+
+                        if (stashed)
+                            OutputService.Warning("Your uncommitted changes are still in the stash.");
+
+                        success = false;
                         return;
                     }
                     OutputService.Success($"Merged {mainBranch} into {currentBranch}");
@@ -110,17 +137,24 @@ namespace GitNinja.Commands
 
                     // Push
                     ctx.Status($"Pushing {currentBranch} to origin...");
-                    var push = _runner.Run($"push origin {currentBranch}");
+                    var push = _runner.RunArgs("push", "origin", currentBranch);
                     if (!push.Success)
                     {
-                        push = _runner.Run($"push --set-upstream origin {currentBranch}");
-                        if (!push.Success) { OutputService.Error($"Push failed: {push.Error}"); return; }
+                        push = _runner.RunArgs("push", "--set-upstream", "origin", currentBranch);
+                        if (!push.Success)
+                        {
+                            OutputService.Error($"Push failed: {push.Error}");
+                            success = false;
+                            return;
+                        }
                     }
-
-                    OutputService.Success($"Branch '{currentBranch}' is now up to date with {mainBranch}!");
                 });
 
+            if (success)
+                OutputService.Success($"Branch '{currentBranch}' is now up to date with {mainBranch}!");
+
             OutputService.BlankLine();
+            return success;
         }
 
         private string? DetectMainBranch()

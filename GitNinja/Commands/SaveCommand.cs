@@ -24,7 +24,7 @@ namespace GitNinja.Commands
             _preview = preview;
         }
 
-        public void Execute()
+        public bool Execute()
         {
             OutputService.BlankLine();
             var context = _analyzer.Analyze();
@@ -34,13 +34,13 @@ namespace GitNinja.Commands
             if (!safety.IsSafe)
             {
                 OutputService.Error(safety.WarningMessage!);
-                return;
+                return false;
             }
 
             if (!context.HasUncommittedChanges)
             {
                 OutputService.Warning("Nothing to commit — working tree is clean.");
-                return;
+                return false;
             }
 
             // Show files
@@ -64,6 +64,12 @@ namespace GitNinja.Commands
                 ? suggested
                 : AnsiConsole.Ask<string>("[cyan]  Your message:[/]");
 
+            if (string.IsNullOrWhiteSpace(commitMessage))
+            {
+                OutputService.Error("Commit message cannot be empty.");
+                return false;
+            }
+
             if (_preview)
             {
                 OutputService.Info("Preview — these commands will run:");
@@ -71,8 +77,10 @@ namespace GitNinja.Commands
                 AnsiConsole.MarkupLine($"[grey]    git commit -m \"{Markup.Escape(commitMessage)}\"[/]");
                 AnsiConsole.MarkupLine($"[grey]    git push origin {Markup.Escape(context.CurrentBranch)}[/]");
                 OutputService.BlankLine();
-                return;
+                return true;
             }
+
+            var success = true;
 
             // Execute save
             AnsiConsole.Status()
@@ -82,39 +90,57 @@ namespace GitNinja.Commands
                 {
                     ctx.Status("Staging...");
                     var add = _runner.Run("add .");
-                    if (!add.Success) { OutputService.Error($"Staging failed: {add.Error}"); return; }
+                    if (!add.Success)
+                    {
+                        OutputService.Error($"Staging failed: {add.Error}");
+                        success = false;
+                        return;
+                    }
 
                     ctx.Status("Committing...");
-                    var commit = _runner.Run($"commit -m \"{commitMessage}\"");
-                    if (!commit.Success) { OutputService.Error($"Commit failed: {commit.Error}"); return; }
+                    var commit = _runner.RunArgs("commit", "-m", commitMessage);
+                    if (!commit.Success)
+                    {
+                        OutputService.Error($"Commit failed: {commit.Error}");
+                        success = false;
+                        return;
+                    }
 
                     ctx.Status($"Pushing to origin/{context.CurrentBranch}...");
-                    var push = _runner.Run($"push origin {context.CurrentBranch}");
+                    var push = _runner.RunArgs("push", "origin", context.CurrentBranch);
                     if (!push.Success)
                     {
-                        push = _runner.Run($"push --set-upstream origin {context.CurrentBranch}");
-                        if (!push.Success) { OutputService.Error($"Push failed: {push.Error}"); return; }
+                        push = _runner.RunArgs("push", "--set-upstream", "origin", context.CurrentBranch);
+                        if (!push.Success)
+                        {
+                            OutputService.Error($"Push failed: {push.Error}");
+                            success = false;
+                            return;
+                        }
                     }
                 });
 
-            OutputService.Success($"✔ Saved and pushed to origin/{context.CurrentBranch}!");
+            if (!success) return false;
+
+            OutputService.Success($"Saved and pushed to origin/{context.CurrentBranch}!");
             OutputService.BlankLine();
 
-            // Only offer PR flow if on feature branch (not protected branch)
-            if (!SafetyService.ProtectedBranches.Contains(context.CurrentBranch.ToLower()))
+            // Offer the PR page — never open it automatically
+            if (!SafetyService.ProtectedBranches.Contains(context.CurrentBranch.ToLowerInvariant()))
             {
-                OpenPullRequestPage(context.CurrentBranch);
+                var openPr = AnsiConsole.Confirm(
+                    "  [cyan]Open the pull request page for this branch?[/]",
+                    defaultValue: false);
 
-                // Pause for user to merge PR in GitHub
-                OutputService.Info("PR page opened in browser.");
-                OutputService.Info("1. Create and merge the PR in GitHub");
-                OutputService.Info("2. Then return here and press any key to continue...");
-                Console.ReadKey(intercept: true);
-                OutputService.BlankLine();
-
-                // Auto-sync after PR merge
-                SyncAfterPrMerge(context.CurrentBranch);
+                if (openPr)
+                {
+                    OpenPullRequestPage(context.CurrentBranch);
+                    OutputService.Info("PR page opened in your browser.");
+                    OutputService.BlankLine();
+                }
             }
+
+            return true;
         }
 
         private void OpenPullRequestPage(string branchName)
@@ -165,70 +191,6 @@ namespace GitNinja.Commands
             }
 
             return remoteUrl;
-        }
-
-        private void SyncAfterPrMerge(string featureBranch)
-        {
-            OutputService.Info("Syncing feature branch with master...");
-            OutputService.BlankLine();
-
-            AnsiConsole.Status()
-                .Spinner(Spinner.Known.Dots)
-                .SpinnerStyle(Style.Parse("blue"))
-                .Start("Syncing...", ctx =>
-                {
-                    var defaultBranch = GetDefaultBranch();
-
-                    // 1. Checkout master/main
-                    ctx.Status($"Checking out {defaultBranch}...");
-                    var checkoutMaster = _runner.Run($"checkout {defaultBranch}");
-                    if (!checkoutMaster.Success)
-                    {
-                        OutputService.Error($"Failed: {checkoutMaster.Error}");
-                        return;
-                    }
-
-                    // 2. Pull latest
-                    ctx.Status($"Pulling latest {defaultBranch}...");
-                    var pull = _runner.Run($"pull origin {defaultBranch}");
-                    if (!pull.Success)
-                    { 
-
-                        OutputService.Error($"Pull failed: {pull.Error}");
-                        return;
-                    }
-
-                    // 3. Checkout feature
-                    ctx.Status($"Checking out {featureBranch}...");
-                    var checkoutFeature = _runner.Run($"checkout {featureBranch}");
-                    if (!checkoutFeature.Success)
-                    {
-                        OutputService.Error($"Failed: {checkoutFeature.Error}");
-                        return;
-                    }
-
-                    // 4. Merge master into feature
-                    ctx.Status($"Merging {defaultBranch} into {featureBranch}...");
-                    var merge = _runner.Run($"merge {defaultBranch}");
-                    if (!merge.Success)
-                    {
-                        OutputService.Error($"Merge failed: {merge.Error}");
-                        OutputService.Warning("Resolve conflicts manually, then run 'gitninja sync'");
-                        return;
-                    }
-
-                    // 5. Push
-                    ctx.Status("Pushing...");
-                    var push = _runner.Run($"push origin {featureBranch}");
-                    if (!push.Success)
-                    {
-                        OutputService.Error($"Push failed: {push.Error}");
-                        return;
-                    }
-                });
-
-            OutputService.Success($"✔ Feature branch synced with {GetDefaultBranch()}!");
-            OutputService.BlankLine();
         }
     }
 }

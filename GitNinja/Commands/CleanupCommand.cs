@@ -23,7 +23,7 @@ namespace GitNinja.Commands
             _preview = preview;
         }
 
-        public void Execute()
+        public bool Execute()
         {
             OutputService.BlankLine();
             OutputService.Info("Fetching remote info...");
@@ -35,20 +35,20 @@ namespace GitNinja.Commands
             if (!merged.Success || string.IsNullOrWhiteSpace(merged.Output))
             {
                 OutputService.Success("No merged branches to clean up.");
-                return;
+                return true;
             }
 
             var mergedBranches = merged.Output
                 .Split('\n', StringSplitOptions.RemoveEmptyEntries)
                 .Select(b => b.Trim().TrimStart('*').Trim())
-                .Where(b => !ProtectedBranches.Contains(b.ToLower()))
-                .Where(b => b != context.CurrentBranch)
+                .Where(b => !ProtectedBranches.Contains(b.ToLowerInvariant()))
+                .Where(b => !b.Equals(context.CurrentBranch, StringComparison.OrdinalIgnoreCase))
                 .ToList();
 
             if (mergedBranches.Count == 0)
             {
                 OutputService.Success("No merged branches to clean up.");
-                return;
+                return true;
             }
 
             // Show branches in a table
@@ -76,7 +76,7 @@ namespace GitNinja.Commands
                     AnsiConsole.MarkupLine($"[grey]    git push origin --delete {Markup.Escape(branch)}[/]");
                 }
                 OutputService.BlankLine();
-                return;
+                return true;
             }
 
             var confirmed = OutputService.Confirm(
@@ -85,17 +85,17 @@ namespace GitNinja.Commands
             if (!confirmed)
             {
                 OutputService.Info("Cancelled — no branches deleted.");
-                return;
+                return true;
             }
 
             int deleted = 0;
             foreach (var branch in mergedBranches)
             {
-                var local = _runner.Run($"branch -d {branch}");
+                var local = _runner.RunArgs("branch", "-d", branch);
                 if (local.Success) { OutputService.Success($"Deleted local '{branch}'"); deleted++; }
                 else OutputService.Warning($"Could not delete local '{branch}'");
 
-                var remote = _runner.Run($"push origin --delete {branch}");
+                var remote = _runner.RunArgs("push", "origin", "--delete", branch);
                 if (remote.Success) OutputService.Success($"Deleted remote '{branch}'");
                 else OutputService.Warning($"Remote '{branch}' already gone or not found");
             }
@@ -103,6 +103,7 @@ namespace GitNinja.Commands
             OutputService.BlankLine();
             OutputService.Success($"Done — {deleted} branch(es) removed.");
             OutputService.BlankLine();
+            return true;
         }
     }
 }

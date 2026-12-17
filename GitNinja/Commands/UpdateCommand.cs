@@ -11,14 +11,15 @@ namespace GitNinja.Commands
         public UpdateCommand(bool preview = false)
         {
             _preview = preview;
-            var version = System.Reflection.Assembly
+            _updateService = new UpdateService(GetVersion(), "srvbiswas07", "gitninja");
+        }
+
+        private static string GetVersion() =>
+            System.Reflection.Assembly
                 .GetExecutingAssembly()
                 .GetName().Version?.ToString(3) ?? "1.0.0";
 
-            _updateService = new UpdateService(version, "srvbiswas07", "gitninja");
-        }
-
-        public void Execute()
+        public bool Execute()
         {
             if (_preview)
             {
@@ -28,13 +29,13 @@ namespace GitNinja.Commands
                 AnsiConsole.MarkupLine("[grey]    3. Download installer with progress bar[/]");
                 AnsiConsole.MarkupLine("[grey]    4. Ask user confirmation before installing[/]");
                 AnsiConsole.MarkupLine("[grey]    5. Launch Inno Setup installer silently[/]");
-                return;
+                return true;
             }
 
             // Check for update
             var result = _updateService.CheckAndDisplayAsync().GetAwaiter().GetResult();
 
-            if (result == null) return; // Up to date or no internet
+            if (result == null) return true; // Up to date or no internet
 
             // Show update info
             AnsiConsole.WriteLine();
@@ -59,7 +60,7 @@ namespace GitNinja.Commands
             {
                 AnsiConsole.MarkupLine("  [yellow]No installer found in this release.[/]");
                 AnsiConsole.MarkupLine($"  [blue]Download manually: {result.ReleasePageUrl}[/]");
-                return;
+                return true;
             }
 
             // Ask user what to do
@@ -91,6 +92,8 @@ namespace GitNinja.Commands
                     AnsiConsole.MarkupLine("  [grey]No problem — you can update anytime from the menu.[/]");
                     break;
             }
+
+            return true;
         }
 
         private void RunDownloadAndInstall(Services.UpdateCheckResult result)
